@@ -1,0 +1,66 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 9 * * 1" # toda segunda: procura youtubedl-android nova
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: build
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Procurar versão nova de Python, FFmpeg e QuickJS
+        id: dep
+        run: |
+          url=https://repo1.maven.org/maven2/io/github/junkfood02/youtubedl-android/library/maven-metadata.xml
+          nova=$(curl -fsSL "$url" | grep -oP '<version>\K[0-9]+\.[0-9]+\.[0-9]+(?=</version>)' | sort -V | tail -1)
+          atual=$(grep -oP 'youtubedlAndroid = "\K[^"]+' app/build.gradle.kts)
+          echo "atual=$atual nova=$nova"
+          maior=$(printf '%s\n%s\n' "$atual" "$nova" | sort -V | tail -1)
+          if [ "$maior" != "$atual" ]; then
+            sed -i "s/youtubedlAndroid = \"$atual\"/youtubedlAndroid = \"$maior\"/" app/build.gradle.kts
+            echo "mudou=sim" >> "$GITHUB_OUTPUT"
+            echo "versao=$maior" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: github.event_name != 'schedule' || steps.dep.outputs.mudou == 'sim'
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: github.event_name != 'schedule' || steps.dep.outputs.mudou == 'sim'
+
+      - name: Compilar APK
+        if: github.event_name != 'schedule' || steps.dep.outputs.mudou == 'sim'
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk ytDown.apk
+
+      # só grava a dependência nova se ela compilou
+      - name: Gravar dependência nova
+        if: steps.dep.outputs.mudou == 'sim'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Atualiza youtubedl-android para ${{ steps.dep.outputs.versao }}" app/build.gradle.kts
+          git push
+
+      - name: Publicar na página de Releases
+        if: github.event_name != 'schedule' || steps.dep.outputs.mudou == 'sim'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ytDown (build ${{ github.run_number }})
+          files: ytDown.apk
